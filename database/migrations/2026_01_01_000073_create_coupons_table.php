@@ -8,16 +8,20 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::create($this->prefix.'discount_user', function (Blueprint $table) {
+        Schema::create($this->prefix.'coupons', function (Blueprint $table) {
             $table->id();
             $table->foreignId('discount_id')->constrained($this->prefix.'discounts')->cascadeOnDelete();
-            $table->userForeignKey();
+            $table->string('code')->unique();
+            $table->unsignedInteger('uses')->default(0);
+            $table->unsignedInteger('max_uses')->nullable();
+            $table->string('email')->nullable()->index();
+            $table->ulid('batch')->nullable()->index();
             $table->timestamps();
         });
     }
 
     public function down(): void
     {
-        Schema::dropIfExists($this->prefix.'discount_user');
+        Schema::dropIfExists($this->prefix.'coupons');
     }
 };

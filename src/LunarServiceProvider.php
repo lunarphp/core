@@ -44,6 +44,7 @@ use Lunar\Core\Contracts\CacheInvalidator;
 use Lunar\Core\Contracts\CancelReasonManifest;
 use Lunar\Core\Contracts\CarrierManifest;
 use Lunar\Core\Contracts\CartSession;
+use Lunar\Core\Contracts\CouponCodeGenerator;
 use Lunar\Core\Contracts\CouponValidator;
 use Lunar\Core\Contracts\DefaultStorefrontContext;
 use Lunar\Core\Contracts\DependencyResolver as DependencyResolverContract;
@@ -74,11 +75,13 @@ use Lunar\Core\Events\Orders\OrderPlaced;
 use Lunar\Core\Events\Orders\OrderRefunded;
 use Lunar\Core\Facades\Converter;
 use Lunar\Core\Facades\Telemetry;
+use Lunar\Core\Generators\CouponCodeGenerator as CouponCodeGeneratorImpl;
 use Lunar\Core\Listeners\AllocateStockForFulfilment;
 use Lunar\Core\Listeners\ApplyStockForFulfilmentTransition;
 use Lunar\Core\Listeners\CartSessionAuthListener;
 use Lunar\Core\Listeners\CloseSettledOrder;
 use Lunar\Core\Listeners\EnsureInitialFulfilmentForOrder;
+use Lunar\Core\Listeners\RecordDiscountRedemptions;
 use Lunar\Core\Listeners\ReindexOnCacheInvalidation;
 use Lunar\Core\Listeners\SendFulfilmentStatusNotifications;
 use Lunar\Core\Listeners\SendOrderCancelledNotifications;
@@ -253,7 +256,7 @@ class LunarServiceProvider extends ServiceProvider
                 __DIR__.'/../resources/views' => resource_path('views/vendor/lunar'),
             ], 'lunar.views');
 
-            $this->publishes([
+            $this->publishesMigrations([
                 __DIR__.'/../database/migrations/' => database_path('migrations'),
             ], 'lunar.migrations');
 
@@ -336,6 +339,9 @@ class LunarServiceProvider extends ServiceProvider
         Event::listen(OrderCancelled::class, SyncStockForOrder::class);
         Event::listen(FulfilmentCreated::class, AllocateStockForFulfilment::class);
         Event::listen(FulfilmentStatusUpdated::class, ApplyStockForFulfilmentTransition::class);
+
+        // Discount usage counts placed orders, not drafts.
+        Event::listen(OrderPlaced::class, RecordDiscountRedemptions::class);
 
         // Reindex searchable models on cascade invalidations (the cases Scout's
         // own model observer cannot see); direct saves reindex through Scout.
@@ -531,6 +537,8 @@ class LunarServiceProvider extends ServiceProvider
         $this->app->singleton(PriceCalculatorInterface::class, DefaultPriceCalculator::class);
 
         $this->app->bind(CouponValidator::class, CouponValidatorImpl::class);
+
+        $this->app->singleton(CouponCodeGenerator::class, CouponCodeGeneratorImpl::class);
 
         $this->app->singleton(ProvidesTelemetryInsights::class, function ($app) {
             return $app->make(TelemetryInsights::class);

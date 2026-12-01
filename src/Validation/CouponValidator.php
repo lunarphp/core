@@ -2,43 +2,46 @@
 
 namespace Lunar\Core\Validation;
 
+use Illuminate\Support\Str;
+use Lunar\Core\Contracts\Actions\Discounts\CountsCustomerRedemptions;
+use Lunar\Core\Contracts\CartSession;
 use Lunar\Core\Contracts\CouponValidator as CouponValidatorContract;
-use Lunar\Core\Models\Discount;
+use Lunar\Core\Models\Cart;
+use Lunar\Core\Models\Coupon;
 
 class CouponValidator implements CouponValidatorContract
 {
-    public function validate(string $coupon): bool
-    {
-        $discount = Discount::query()
-            ->active()
-            ->where(function ($query) {
-                $query->whereNull('max_uses')
-                    ->orWhereRaw('uses < max_uses');
-            })->where('coupon', '=', strtoupper($coupon))->first();
+    public function __construct(
+        protected CartSession $cartSession,
+        protected CountsCustomerRedemptions $countsCustomerRedemptions,
+    ) {}
 
-        if (! $discount) {
+    public function validate(string $coupon, ?Cart $cart = null): bool
+    {
+        $coupon = Coupon::query()
+            ->usable()
+            ->where('code', Str::upper($coupon))
+            ->whereHas('discount', fn ($query) => $query->active()->usable())
+            ->with('discount')
+            ->first();
+
+        if (! $coupon) {
             return false;
         }
 
-        if ($discount->max_uses_per_user) {
-            $user = auth()->user();
+        $discount = $coupon->discount;
 
-            // Per-user usage is recorded against a user, so the discount never
-            // applies to a guest; reject it here rather than accept a coupon
-            // that changes nothing.
-            if (! $user) {
-                return false;
-            }
-
-            $uses = $discount->users()
-                ->whereUserId($user->getKey())
-                ->count();
-
-            if ($uses >= $discount->max_uses_per_user) {
-                return false;
-            }
+        if (! $discount->max_uses_per_user) {
+            return true;
         }
 
-        return true;
+        $cart ??= $this->cartSession->current();
+
+        // With no cart there is no customer to count yet; the discount conditions hold the limit once there is.
+        if (! $cart) {
+            return true;
+        }
+
+        return $this->countsCustomerRedemptions->execute($discount, $cart) < $discount->max_uses_per_user;
     }
 }

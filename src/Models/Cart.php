@@ -24,10 +24,15 @@ use Lunar\Core\Contracts\Actions\Carts\CalculatesCart;
 use Lunar\Core\Contracts\Actions\Carts\CreatesOrder;
 use Lunar\Core\Contracts\Actions\Carts\GeneratesFingerprint;
 use Lunar\Core\Contracts\Actions\Carts\RemovesPurchasable;
+use Lunar\Core\Contracts\Actions\Carts\SetsCartFulfilmentMethod;
+use Lunar\Core\Contracts\Actions\Carts\SetsCartPaymentTerms;
+use Lunar\Core\Contracts\Actions\Carts\SetsCartPickupLocation;
 use Lunar\Core\Contracts\Actions\Carts\SetsShippingOption;
 use Lunar\Core\Contracts\Actions\Carts\UpdatesCartLine;
+use Lunar\Core\Contracts\Actions\Fulfilment\ResolvesCartFulfilment;
 use Lunar\Core\Contracts\Actions\Storefront\ResolvesStorefrontContext;
 use Lunar\Core\Contracts\Addressable;
+use Lunar\Core\Contracts\FulfilmentMethod;
 use Lunar\Core\Contracts\LunarUser;
 use Lunar\Core\Contracts\Purchasable;
 use Lunar\Core\Contracts\StepManifest;
@@ -35,6 +40,7 @@ use Lunar\Core\Database\Factories\CartFactory;
 use Lunar\Core\DataObjects\PriceValue;
 use Lunar\Core\DataObjects\StorefrontContext;
 use Lunar\Core\DataTypes\ShippingOption;
+use Lunar\Core\Enums\PaymentTerms;
 use Lunar\Core\Enums\StepList;
 use Lunar\Core\Exceptions\Carts\CartException;
 use Lunar\Core\Exceptions\FingerprintMismatchException;
@@ -67,6 +73,9 @@ use Lunar\Core\ValueObjects\Cart\TaxBreakdown;
  * @property ?int $calculated_revision
  * @property ?Carbon $calculated_at
  * @property ?string $remember_token
+ * @property ?PaymentTerms $payment_terms
+ * @property ?string $fulfilment_method
+ * @property ?int $pickup_location_id
  * @property ?Carbon $completed_at
  * @property ?Carbon $created_at
  * @property ?Carbon $updated_at
@@ -258,6 +267,7 @@ class Cart extends Base
         'shipping_tax_breakdown' => TaxBreakdownCast::class,
         'discount_breakdown' => 'array',
         'free_items' => 'array',
+        'payment_terms' => PaymentTerms::class,
     ];
 
     protected static function booted(): void
@@ -371,6 +381,11 @@ class Cart extends Base
         return $this->belongsTo(Channel::class);
     }
 
+    public function pickupLocation(): BelongsTo
+    {
+        return $this->belongsTo(Location::class);
+    }
+
     public function region(): BelongsTo
     {
         return $this->belongsTo(Region::class);
@@ -427,6 +442,28 @@ class Cart extends Base
         return $this->belongsTo(Customer::class);
     }
 
+    /**
+     * The coupon the cart's `coupon_code` resolves to. Both columns are
+     * uppercased by `CouponString`, so this is a plain indexed lookup.
+     */
+    public function coupon(): BelongsTo
+    {
+        return $this->belongsTo(Coupon::class, 'coupon_code', 'code');
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function setAttribute($key, $value)
+    {
+        // A loaded coupon belongs to the old code, so drop it rather than price with it.
+        if ($key === 'coupon_code') {
+            $this->unsetRelation('coupon');
+        }
+
+        return parent::setAttribute($key, $value);
+    }
+
     public function taxZone(): BelongsTo
     {
         return $this->belongsTo(TaxZone::class);
@@ -469,11 +506,6 @@ class Cart extends Base
     }
 
     /**
-     * Memoised result of {@see self::consumedDiscountIds()}.
-     */
-    protected ?Collection $consumedDiscountIds = null;
-
-    /**
      * Return the draft order relationship.
      */
     public function draftOrder(?int $draftOrderId = null): HasOne
@@ -482,53 +514,6 @@ class Cart extends Base
             ->when($draftOrderId, function (Builder $query, int $draftOrderId) {
                 $query->where('id', $draftOrderId);
             })->whereNull('placed_at');
-    }
-
-    /**
-     * The ids of any discounts this cart has already consumed.
-     *
-     * Order creation records a use as soon as the draft order exists, so a
-     * checkout that runs it a second time — a declined card and a retry — would
-     * otherwise find its own coupon exhausted and re-price that same order
-     * without it. A cart's own consumption must not count against it.
-     *
-     * Memoised per instance, because this is read once when the discount set is
-     * rebuilt and once per discount while conditions are checked — a fresh query
-     * each time costs a single-row lookup per discount on every calculate,
-     * including for carts that never reach a checkout. Order creation is the
-     * only thing that changes the answer, so it forgets the memo.
-     *
-     * @see self::forgetConsumedDiscountIds()
-     */
-    public function consumedDiscountIds(): Collection
-    {
-        if ($this->consumedDiscountIds !== null) {
-            return $this->consumedDiscountIds;
-        }
-
-        // Read the raw column: the cast hydrates an OrderLine per breakdown
-        // line, which is a lot of work to reach an id.
-        $breakdown = $this->draftOrder()->first()?->getRawOriginal('discount_breakdown');
-
-        return $this->consumedDiscountIds = collect(json_decode($breakdown ?: '[]', true) ?: [])
-            ->pluck('discount_id')
-            ->filter()
-            ->unique()
-            ->values();
-    }
-
-    /**
-     * Forget the memoised consumed discount ids.
-     *
-     * Order creation writes the breakdown consumedDiscountIds() reads, so a set
-     * memoised before it ran is stale afterwards: on a same-request retry the
-     * cart's own coupon would look unconsumed to CreateOrder and be consumed
-     * twice, and exhausted to the discount conditions, re-pricing the order
-     * without it.
-     */
-    public function forgetConsumedDiscountIds(): void
-    {
-        $this->consumedDiscountIds = null;
     }
 
     public function currentDraftOrder(?int $draftOrderId = null)
@@ -658,7 +643,7 @@ class Cart extends Base
     /**
      * Add or update a purchasable item to the cart
      */
-    public function add(Purchasable $purchasable, int $quantity = 1, array $meta = [], bool $refresh = true): Cart
+    public function add(Purchasable $purchasable, int $quantity = 1, array $meta = [], bool $refresh = true, ?string $fulfilmentMethod = null): Cart
     {
         foreach ($this->steps(StepList::AddToCartValidation) as $action) {
             // Throws a validation exception?
@@ -666,11 +651,12 @@ class Cart extends Base
                 cart: $this,
                 purchasable: $purchasable,
                 quantity: $quantity,
-                meta: $meta
+                meta: $meta,
+                fulfilmentMethod: $fulfilmentMethod,
             )->validate();
         }
 
-        app(AddsOrUpdatesPurchasable::class)->execute($this, $purchasable, $quantity, $meta);
+        app(AddsOrUpdatesPurchasable::class)->execute($this, $purchasable, $quantity, $meta, $fulfilmentMethod);
 
         return $refresh ? $this->refresh()->recalculate() : $this;
     }
@@ -683,7 +669,8 @@ class Cart extends Base
                     purchasable: $line['purchasable'],
                     quantity: $line['quantity'],
                     meta: (array) ($line['meta'] ?? null),
-                    refresh: false
+                    refresh: false,
+                    fulfilmentMethod: $line['fulfilment_method'] ?? null,
                 );
             });
         });
@@ -829,16 +816,92 @@ class Cart extends Base
         return $refresh ? $this->refresh()->recalculate() : $this->syncRevision();
     }
 
+    /**
+     * Set when the order is meant to be paid. Null means at checkout.
+     */
+    public function setPaymentTerms(?PaymentTerms $terms): Cart
+    {
+        return app(SetsCartPaymentTerms::class)->execute($this, $terms);
+    }
+
+    /**
+     * The cart-wide fulfilment method: the explicit choice, else read from the
+     * chosen shipping option.
+     */
+    public function fulfilmentMethod(): ?FulfilmentMethod
+    {
+        return app(ResolvesCartFulfilment::class)->execute($this)->method;
+    }
+
+    /**
+     * Where the cart's pickup lines are collected, or null when nothing is
+     * picked up.
+     */
+    public function resolvedPickupLocation(): ?Location
+    {
+        return app(ResolvesCartFulfilment::class)->execute($this)->pickupLocation;
+    }
+
+    /**
+     * Set the cart-wide default fulfilment method by key. Null clears it.
+     */
+    public function setFulfilmentMethod(?string $fulfilmentMethod, bool $refresh = true): Cart
+    {
+        foreach ($this->steps(StepList::SetFulfilmentMethodValidation) as $action) {
+            app($action)->using(
+                cart: $this,
+                fulfilmentMethod: $fulfilmentMethod,
+            )->validate();
+        }
+
+        app(SetsCartFulfilmentMethod::class)->execute($this, $fulfilmentMethod);
+
+        return $refresh ? $this->refresh()->recalculate() : $this->syncRevision();
+    }
+
+    /**
+     * Set where pickup lines are collected. Null clears it.
+     */
+    public function setPickupLocation(?Location $location, bool $refresh = true): Cart
+    {
+        foreach ($this->steps(StepList::SetPickupLocationValidation) as $action) {
+            app($action)->using(
+                cart: $this,
+                location: $location,
+            )->validate();
+        }
+
+        app(SetsCartPickupLocation::class)->execute($this, $location);
+
+        return $refresh ? $this->refresh()->recalculate() : $this->syncRevision();
+    }
+
     public function getShippingOption(): ?ShippingOption
     {
         return ShippingManifest::getShippingOption($this->calculate());
     }
 
+    /**
+     * The lines that need delivering: an explicit method that delivers, or a
+     * shippable item with no explicit method. The shipping option is not
+     * consulted, since shipping rates are calculated over these lines.
+     *
+     * @return Collection<int, CartLine>
+     */
+    public function deliveryLines(): Collection
+    {
+        $fulfilment = app(ResolvesCartFulfilment::class)->execute($this, withShippingOption: false);
+
+        return $this->lines->filter(function (CartLine $line) use ($fulfilment) {
+            $method = $fulfilment->forLine($line);
+
+            return $method ? $method->requiresDelivery() : (bool) $line->purchasable?->isShippable();
+        })->values();
+    }
+
     public function isShippable(): bool
     {
-        return (bool) $this->lines->filter(function ($line) {
-            return $line->purchasable->isShippable();
-        })->count();
+        return $this->deliveryLines()->isNotEmpty();
     }
 
     public function createOrder(
@@ -916,7 +979,7 @@ class Cart extends Base
         $this->shippingEstimateMeta = $params;
         $option = ShippingManifest::getOptions($this)
             ->filter(
-                fn ($option) => ! $option->pickup
+                fn ($option) => ! $option->isPickup()
             )->sortBy('price.value')->first();
 
         if ($setOverride && $option) {

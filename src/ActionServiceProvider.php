@@ -23,6 +23,10 @@ use Lunar\Core\Actions\Carts\HydrateCartTotals;
 use Lunar\Core\Actions\Carts\MergeCart;
 use Lunar\Core\Actions\Carts\PersistCartTotals;
 use Lunar\Core\Actions\Carts\RemovePurchasable;
+use Lunar\Core\Actions\Carts\SetCartFulfilmentMethod;
+use Lunar\Core\Actions\Carts\SetCartLineFulfilmentMethod;
+use Lunar\Core\Actions\Carts\SetCartPaymentTerms;
+use Lunar\Core\Actions\Carts\SetCartPickupLocation;
 use Lunar\Core\Actions\Carts\SetShippingOption;
 use Lunar\Core\Actions\Carts\UpdateCartLine;
 use Lunar\Core\Actions\Channels\CreateChannel;
@@ -56,12 +60,19 @@ use Lunar\Core\Actions\Customers\LinkCustomerUser;
 use Lunar\Core\Actions\Customers\UnlinkCustomerUser;
 use Lunar\Core\Actions\Customers\UpdateCustomer;
 use Lunar\Core\Actions\Customers\UpdateCustomerAddress;
+use Lunar\Core\Actions\Discounts\CountCustomerRedemptions;
+use Lunar\Core\Actions\Discounts\CreateCoupon;
 use Lunar\Core\Actions\Discounts\CreateDiscount;
+use Lunar\Core\Actions\Discounts\DeleteCoupon;
 use Lunar\Core\Actions\Discounts\DeleteDiscount;
+use Lunar\Core\Actions\Discounts\GenerateCoupons;
+use Lunar\Core\Actions\Discounts\ReconcileRewardLines;
+use Lunar\Core\Actions\Discounts\ResolveCustomerEmail;
 use Lunar\Core\Actions\Discounts\UpdateDiscount;
 use Lunar\Core\Actions\Fulfilment\AddFulfilmentTracking;
 use Lunar\Core\Actions\Fulfilment\CancelFulfilment;
 use Lunar\Core\Actions\Fulfilment\ChangeFulfilmentLocation;
+use Lunar\Core\Actions\Fulfilment\ChangeFulfilmentMethod;
 use Lunar\Core\Actions\Fulfilment\CreateFulfilment;
 use Lunar\Core\Actions\Fulfilment\EnsureInitialFulfilment;
 use Lunar\Core\Actions\Fulfilment\FulfilFulfilment;
@@ -70,6 +81,7 @@ use Lunar\Core\Actions\Fulfilment\MergeFulfilments;
 use Lunar\Core\Actions\Fulfilment\MoveFulfilmentLines;
 use Lunar\Core\Actions\Fulfilment\ReleaseFulfilment;
 use Lunar\Core\Actions\Fulfilment\RemoveFulfilmentTracking;
+use Lunar\Core\Actions\Fulfilment\ResolveCartFulfilment;
 use Lunar\Core\Actions\Fulfilment\ReturnFulfilment;
 use Lunar\Core\Actions\Fulfilment\ShipFulfilment;
 use Lunar\Core\Actions\Fulfilment\SplitFulfilment;
@@ -90,10 +102,12 @@ use Lunar\Core\Actions\Orders\CloseOrder;
 use Lunar\Core\Actions\Orders\GenerateOrderReference;
 use Lunar\Core\Actions\Orders\NotifyCustomer;
 use Lunar\Core\Actions\Orders\RecomputeOrderStatus;
+use Lunar\Core\Actions\Orders\RecordPayment;
 use Lunar\Core\Actions\Orders\RefundOrder;
 use Lunar\Core\Actions\Orders\ReopenOrder;
 use Lunar\Core\Actions\Orders\ResolveFulfilmentStatus;
 use Lunar\Core\Actions\Orders\ResolvePaymentStatus;
+use Lunar\Core\Actions\Prices\SyncPrices;
 use Lunar\Core\Actions\ProductOptions\CreateProductOption;
 use Lunar\Core\Actions\ProductOptions\DeleteProductOption;
 use Lunar\Core\Actions\ProductOptions\UpdateProductOption;
@@ -111,6 +125,8 @@ use Lunar\Core\Actions\Products\RecordStockMovement;
 use Lunar\Core\Actions\Products\ReleaseReservation;
 use Lunar\Core\Actions\Products\ReserveStock;
 use Lunar\Core\Actions\Products\ResolveInventory;
+use Lunar\Core\Actions\Products\SetIncomingStock;
+use Lunar\Core\Actions\Products\SyncProductAssociations;
 use Lunar\Core\Actions\Products\SyncStockCommitment;
 use Lunar\Core\Actions\Products\UpdateProduct;
 use Lunar\Core\Actions\Products\UpdateProductStatus;
@@ -182,6 +198,10 @@ class ActionServiceProvider extends ServiceProvider
         Contracts\Carts\MergesCart::class => MergeCart::class,
         Contracts\Carts\PersistsCartTotals::class => PersistCartTotals::class,
         Contracts\Carts\RemovesPurchasable::class => RemovePurchasable::class,
+        Contracts\Carts\SetsCartFulfilmentMethod::class => SetCartFulfilmentMethod::class,
+        Contracts\Carts\SetsCartLineFulfilmentMethod::class => SetCartLineFulfilmentMethod::class,
+        Contracts\Carts\SetsCartPaymentTerms::class => SetCartPaymentTerms::class,
+        Contracts\Carts\SetsCartPickupLocation::class => SetCartPickupLocation::class,
         Contracts\Carts\SetsShippingOption::class => SetShippingOption::class,
         Contracts\Carts\UpdatesCartLine::class => UpdateCartLine::class,
 
@@ -202,6 +222,7 @@ class ActionServiceProvider extends ServiceProvider
         Contracts\Orders\GeneratesOrderReference::class => GenerateOrderReference::class,
         Contracts\Orders\NotifiesCustomer::class => NotifyCustomer::class,
         Contracts\Orders\RecomputesOrderStatus::class => RecomputeOrderStatus::class,
+        Contracts\Orders\RecordsPayment::class => RecordPayment::class,
         Contracts\Orders\RefundsOrder::class => RefundOrder::class,
         Contracts\Orders\ReopensOrder::class => ReopenOrder::class,
         Contracts\Orders\ResolvesFulfilmentStatus::class => ResolveFulfilmentStatus::class,
@@ -211,6 +232,7 @@ class ActionServiceProvider extends ServiceProvider
         Contracts\Fulfilment\AddsFulfilmentTracking::class => AddFulfilmentTracking::class,
         Contracts\Fulfilment\CancelsFulfilment::class => CancelFulfilment::class,
         Contracts\Fulfilment\ChangesFulfilmentLocation::class => ChangeFulfilmentLocation::class,
+        Contracts\Fulfilment\ChangesFulfilmentMethod::class => ChangeFulfilmentMethod::class,
         Contracts\Fulfilment\CreatesFulfilment::class => CreateFulfilment::class,
         Contracts\Fulfilment\EnsuresInitialFulfilment::class => EnsureInitialFulfilment::class,
         Contracts\Fulfilment\FulfilsFulfilment::class => FulfilFulfilment::class,
@@ -218,6 +240,7 @@ class ActionServiceProvider extends ServiceProvider
         Contracts\Fulfilment\MergesFulfilments::class => MergeFulfilments::class,
         Contracts\Fulfilment\MovesFulfilmentLines::class => MoveFulfilmentLines::class,
         Contracts\Fulfilment\ReleasesFulfilment::class => ReleaseFulfilment::class,
+        Contracts\Fulfilment\ResolvesCartFulfilment::class => ResolveCartFulfilment::class,
         Contracts\Fulfilment\RemovesFulfilmentTracking::class => RemoveFulfilmentTracking::class,
         Contracts\Fulfilment\ReturnsFulfilment::class => ReturnFulfilment::class,
         Contracts\Fulfilment\ShipsFulfilment::class => ShipFulfilment::class,
@@ -234,6 +257,9 @@ class ActionServiceProvider extends ServiceProvider
         Contracts\ProductTypes\DeletesProductType::class => DeleteProductType::class,
         Contracts\ProductTypes\UpdatesProductType::class => UpdateProductType::class,
 
+        // Prices
+        Contracts\Prices\SyncsPrices::class => SyncPrices::class,
+
         // Products
         Contracts\Products\AdjustsStock::class => AdjustStock::class,
         Contracts\Products\CommitsReservation::class => CommitReservation::class,
@@ -248,6 +274,8 @@ class ActionServiceProvider extends ServiceProvider
         Contracts\Products\ReleasesReservation::class => ReleaseReservation::class,
         Contracts\Products\ResolvesInventory::class => ResolveInventory::class,
         Contracts\Products\ReservesStock::class => ReserveStock::class,
+        Contracts\Products\SetsIncomingStock::class => SetIncomingStock::class,
+        Contracts\Products\SyncsProductAssociations::class => SyncProductAssociations::class,
         Contracts\Products\SyncsStockCommitment::class => SyncStockCommitment::class,
         Contracts\Products\MapsVariantsToProductOptions::class => MapVariantsToProductOptions::class,
         Contracts\Products\UpdatesProduct::class => UpdateProduct::class,
@@ -295,8 +323,14 @@ class ActionServiceProvider extends ServiceProvider
         Contracts\Customers\UpdatesCustomerAddress::class => UpdateCustomerAddress::class,
 
         // Discounts
+        Contracts\Discounts\CountsCustomerRedemptions::class => CountCustomerRedemptions::class,
+        Contracts\Discounts\CreatesCoupon::class => CreateCoupon::class,
         Contracts\Discounts\CreatesDiscount::class => CreateDiscount::class,
+        Contracts\Discounts\DeletesCoupon::class => DeleteCoupon::class,
         Contracts\Discounts\DeletesDiscount::class => DeleteDiscount::class,
+        Contracts\Discounts\GeneratesCoupons::class => GenerateCoupons::class,
+        Contracts\Discounts\ReconcilesRewardLines::class => ReconcileRewardLines::class,
+        Contracts\Discounts\ResolvesCustomerEmail::class => ResolveCustomerEmail::class,
         Contracts\Discounts\UpdatesDiscount::class => UpdateDiscount::class,
 
         // Locations
